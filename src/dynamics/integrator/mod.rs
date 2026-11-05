@@ -258,15 +258,25 @@ impl VelocityIntegrationData {
 }
 
 /// Applies gravity and locked axes to the linear and angular velocity increments of bodies.
+///
+/// Sleeping and disabled bodies are skipped: they are not integrated, and the
+/// increments are only cleared for bodies with a solver body, so nothing may
+/// accumulate into them while they are inactive. A body put to sleep by
+/// [`PhysicsStepSystems::Sleeping`], or disabled between steps, leaves the active
+/// set with its increments cleared, and the first step it is active again
+/// computes them from there.
 pub fn pre_process_velocity_increments(
-    mut bodies: Query<(
-        &RigidBody,
-        &mut VelocityIntegrationData,
-        Option<&LinearDamping>,
-        Option<&AngularDamping>,
-        Option<&GravityScale>,
-        Option<&LockedAxes>,
-    )>,
+    mut bodies: Query<
+        (
+            &RigidBody,
+            &mut VelocityIntegrationData,
+            Option<&LinearDamping>,
+            Option<&AngularDamping>,
+            Option<&GravityScale>,
+            Option<&LockedAxes>,
+        ),
+        RigidBodyActiveFilter,
+    >,
     gravity: Res<Gravity>,
     time: Res<Time<Substeps>>,
     mut diagnostics: ResMut<SolverDiagnostics>,

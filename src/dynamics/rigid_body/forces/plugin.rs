@@ -93,8 +93,16 @@ pub enum ForceSystems {
 }
 
 /// Applies [`ConstantForce`] to the accumulated forces.
+///
+/// Like the other systems writing [`VelocityIntegrationData`] before the
+/// substepping loop, this skips sleeping and disabled bodies: nothing scales or
+/// clears their increments, so a force written into them would pile up until
+/// the body is active again.
 fn apply_constant_forces(
-    mut bodies: Query<(&mut VelocityIntegrationData, &ComputedMass, &ConstantForce)>,
+    mut bodies: Query<
+        (&mut VelocityIntegrationData, &ComputedMass, &ConstantForce),
+        RigidBodyActiveFilter,
+    >,
 ) {
     bodies
         .iter_mut()
@@ -125,7 +133,10 @@ fn apply_constant_torques(
 
 /// Applies [`ConstantLinearAcceleration`] to the linear velocity increments.
 fn apply_constant_linear_acceleration(
-    mut bodies: Query<(&mut VelocityIntegrationData, &ConstantLinearAcceleration)>,
+    mut bodies: Query<
+        (&mut VelocityIntegrationData, &ConstantLinearAcceleration),
+        RigidBodyActiveFilter,
+    >,
 ) {
     bodies
         .iter_mut()
@@ -136,7 +147,10 @@ fn apply_constant_linear_acceleration(
 
 /// Applies [`ConstantAngularAcceleration`] to the angular velocity increments.
 fn apply_constant_angular_acceleration(
-    mut bodies: Query<(&mut VelocityIntegrationData, &ConstantAngularAcceleration)>,
+    mut bodies: Query<
+        (&mut VelocityIntegrationData, &ConstantAngularAcceleration),
+        RigidBodyActiveFilter,
+    >,
 ) {
     bodies
         .iter_mut()
