@@ -78,7 +78,9 @@ pub use diagnostics::CollisionDiagnostics;
 
 /// Re-exports common types related to collision detection functionality.
 pub mod prelude {
-    pub use super::broad_phase::{BroadPhaseCorePlugin, BroadPhaseSystems, BvhBroadPhasePlugin};
+    pub use super::broad_phase::{
+        BroadPhaseConfig, BroadPhaseCorePlugin, BroadPhaseSystems, BvhBroadPhasePlugin,
+    };
     #[cfg(all(feature = "collider-from-mesh", feature = "default-collider"))]
     pub use super::collider::ColliderCachePlugin;
     pub use super::collider::{
@@ -110,7 +112,7 @@ pub mod prelude {
     #[expect(deprecated)]
     pub use super::narrow_phase::{
         ContactStatusChange, ContactStatusChangeQueue, NarrowPhaseConfig, NarrowPhasePlugin,
-        NarrowPhaseSet, NarrowPhaseSystems,
+        NarrowPhaseSet, NarrowPhaseSystems, RestartContacts,
     };
 }
 

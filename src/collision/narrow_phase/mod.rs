@@ -18,6 +18,8 @@
 //! [`ContactConstraint`]: dynamics::solver::contact::ContactConstraint
 
 mod system_param;
+#[cfg(all(test, feature = "3d"))]
+mod tests;
 use system_param::ContactStatusBits;
 #[cfg(feature = "parallel")]
 use system_param::NarrowPhaseThreadLocals;
@@ -25,13 +27,20 @@ pub use system_param::{ContactStatusChange, ContactStatusChangeQueue, NarrowPhas
 
 use core::marker::PhantomData;
 
-use crate::{dynamics::joints::joint_graph::JointGraph, prelude::*};
+use crate::{
+    collider_tree::{ColliderTreeProxyKey, MovedProxies},
+    dynamics::joints::joint_graph::JointGraph,
+    prelude::*,
+};
 use bevy::{
     ecs::{
         entity_disabling::Disabled,
         intern::Interned,
         schedule::ScheduleLabel,
-        system::{StaticSystemParam, SystemParam, SystemParamItem, SystemState},
+        system::{
+            StaticSystemParam, SystemParam, SystemParamItem, SystemState,
+            lifetimeless::{SQuery, SResMut},
+        },
     },
     prelude::*,
 };
@@ -115,6 +124,9 @@ where
             CollisionEventSystems.in_set(PhysicsStepSystems::Finalize),
         );
 
+        // Refresh the contacts of a collider whose shape is replaced.
+        app.add_observer(refresh_replaced_collider::<C>);
+
         // Perform narrow phase collision detection.
         app.add_systems(
             self.schedule,
@@ -144,6 +156,12 @@ where
             // Remove contacts when the body body is disabled or `RigidBody` is replaced or removed.
             app.add_observer(remove_body_on::<Insert<RigidBody>>);
             app.add_observer(remove_body_on::<Remove<RigidBody>>);
+
+            // Remove the contacts a collider made under another body when it comes to ride one.
+            app.add_observer(remove_pairs_of_another_body);
+
+            let restart_state = CachedRestartContactsState(SystemState::new(app.world_mut()));
+            app.insert_resource(restart_state);
 
             // Trigger collision events for colliders that started or stopped touching.
             app.add_systems(
@@ -522,6 +540,130 @@ fn on_disable_body(
             &mut colliding_entities_query,
             &mut message_writer,
         );
+    }
+}
+
+/// Refreshes the contacts of a collider whose shape was replaced: its pairs
+/// skip contact recycling at their next update, so that none reuses the
+/// points computed for the shape before, and its body and the bodies it
+/// pairs with wake, as a sleeping pair is not updated.
+fn refresh_replaced_collider<C: AnyCollider>(
+    trigger: On<Insert<C>>,
+    collider_query: Query<Option<&ColliderOf>, Without<ColliderDisabled>>,
+    sleeping_query: Query<(), With<Sleeping>>,
+    mut contact_graph: ResMut<ContactGraph>,
+    mut commands: Commands,
+) {
+    let entity = trigger.entity;
+    let Ok(collider_of) = collider_query.get(entity) else {
+        return;
+    };
+    let mut bodies: Vec<Entity> = collider_of.map(|of| of.body).into_iter().collect();
+    let mut contact_ids = Vec::new();
+    for edge in contact_graph.contact_edges_with(entity) {
+        contact_ids.push(edge.id);
+        bodies.extend(edge.body1.into_iter().chain(edge.body2));
+    }
+    for contact_id in contact_ids {
+        if let Some((_, contact_pair)) = contact_graph.get_mut_by_id(contact_id) {
+            contact_pair.recycling_cache = None;
+        }
+    }
+    bodies.sort_unstable();
+    bodies.dedup();
+    for body in bodies {
+        if sleeping_query.contains(body) {
+            commands.queue(move |world: &mut World| {
+                let _ = WakeBody(body).apply(world);
+            });
+        }
+    }
+}
+
+/// Removes the pairs of a collider that come to ride a body other than the
+/// one they store, for the broad phase to make again those that may stand
+/// under it: a pair stores its two bodies once, as it is made.
+fn remove_pairs_of_another_body(
+    trigger: On<Insert<ColliderOf>>,
+    collider_query: Query<&ColliderOf>,
+    mut contact_graph: ResMut<ContactGraph>,
+    mut contact_status_changes: ResMut<ContactStatusChangeQueue>,
+    mut colliding_entities_query: Query<&mut CollidingEntities, Allow<Disabled>>,
+    mut message_writer: MessageWriter<CollisionEnd>,
+) {
+    let entity = trigger.entity;
+    let Ok(&ColliderOf { body }) = collider_query.get(entity) else {
+        return;
+    };
+    let stale = contact_graph.contact_edges_with(entity).any(|edge| {
+        let stored = if edge.collider1 == entity {
+            edge.body1
+        } else {
+            edge.body2
+        };
+        stored != Some(body)
+    });
+    if stale {
+        remove_collider(
+            entity,
+            &mut contact_graph,
+            &mut contact_status_changes,
+            &mut colliding_entities_query,
+            &mut message_writer,
+        );
+    }
+}
+
+/// The system state [`RestartContacts`] removes a collider's pairs through.
+#[derive(Resource)]
+struct CachedRestartContactsState(
+    SystemState<(
+        SResMut<ContactGraph>,
+        SResMut<ContactStatusChangeQueue>,
+        SQuery<&'static mut CollidingEntities, Allow<Disabled>>,
+        MessageWriter<'static, CollisionEnd>,
+        SResMut<MovedProxies>,
+        SQuery<&'static ColliderTreeProxyKey>,
+    )>,
+);
+
+/// A [`Command`] that restarts the contacts of a collider: its pairs are
+/// removed at once, with a [`CollisionEnd`] for each touching one, its body
+/// wakes, and the broad phase makes them again at the next step, as pairs
+/// that start touching anew.
+pub struct RestartContacts(pub Entity);
+
+impl Command for RestartContacts {
+    type Out = ();
+    fn apply(self, world: &mut World) {
+        let collider = self.0;
+        world.try_resource_scope(|world, mut state: Mut<CachedRestartContactsState>| {
+            let (
+                mut contact_graph,
+                mut contact_status_changes,
+                mut colliding_entities_query,
+                mut message_writer,
+                mut moved_proxies,
+                proxy_keys,
+            ) = state.0.get_mut(world).unwrap();
+            remove_collider(
+                collider,
+                &mut contact_graph,
+                &mut contact_status_changes,
+                &mut colliding_entities_query,
+                &mut message_writer,
+            );
+            if let Ok(&proxy_key) = proxy_keys.get(collider)
+                && proxy_key != ColliderTreeProxyKey::PLACEHOLDER
+            {
+                moved_proxies.insert(proxy_key);
+            }
+        });
+        if let Some(&ColliderOf { body }) = world.get::<ColliderOf>(collider)
+            && world.get::<Sleeping>(body).is_some()
+        {
+            let _ = WakeBody(body).apply(world);
+        }
     }
 }
 

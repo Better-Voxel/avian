@@ -156,10 +156,35 @@
 mod bvh_broad_phase;
 pub use bvh_broad_phase::BvhBroadPhasePlugin;
 
+#[cfg(all(test, feature = "3d"))]
+mod tests;
+
 use crate::{
     collision::CollisionDiagnostics, dynamics::joints::joint_graph::JointGraph, prelude::*,
 };
 use bevy::prelude::*;
+
+/// A resource for configuring the [broad phase](self).
+#[derive(Resource, Reflect, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serialize", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serialize", reflect(Serialize, Deserialize))]
+#[reflect(Debug, Resource, PartialEq)]
+pub struct BroadPhaseConfig {
+    /// If `true`, a [`Sensor`] on a static body is paired with the colliders of the other
+    /// static bodies it overlaps, so that it can detect static geometry. If `false`, no two
+    /// colliders on static bodies are ever paired.
+    ///
+    /// Default: `true`
+    pub static_sensor_pairs: bool,
+}
+
+impl Default for BroadPhaseConfig {
+    fn default() -> Self {
+        Self {
+            static_sensor_pairs: true,
+        }
+    }
+}
 
 /// The core [broad phase](crate::collision::broad_phase) plugin that sets up the
 /// resources, system sets, and diagnostics required for broad phase collision detection.
@@ -176,7 +201,8 @@ pub struct BroadPhaseCorePlugin;
 impl Plugin for BroadPhaseCorePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ContactGraph>()
-            .init_resource::<JointGraph>();
+            .init_resource::<JointGraph>()
+            .init_resource::<BroadPhaseConfig>();
 
         app.configure_sets(
             PhysicsSchedule,

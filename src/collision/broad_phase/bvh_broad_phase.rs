@@ -55,6 +55,7 @@ fn collect_collision_pairs<H: CollisionHooks>(
     par_commands: ParallelCommands,
     mut contact_graph: ResMut<ContactGraph>,
     joint_graph: Res<JointGraph>,
+    config: Res<BroadPhaseConfig>,
     mut diagnostics: ResMut<CollisionDiagnostics>,
 ) where
     for<'w, 's> SystemParamItem<'w, 's, H>: CollisionHooks,
@@ -122,7 +123,9 @@ fn collect_collision_pairs<H: CollisionHooks>(
                     );
 
                     // Skip static-static body collisions unless sensors or standalone colliders are involved.
-                    if proxy_type1 != ColliderTreeType::Static || proxy1.is_sensor() {
+                    if proxy_type1 != ColliderTreeType::Static
+                        || (proxy1.is_sensor() && config.static_sensor_pairs)
+                    {
                         // Query static tree.
                         query_tree(
                             &trees.static_tree,
