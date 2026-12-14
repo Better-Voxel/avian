@@ -587,6 +587,35 @@ impl<C: AnyCollider> NarrowPhase<'_, '_, C> {
                 let rot12_1 = inv_rot1 * body_rot2;
                 let pos12_1 = inv_rot1 * pos12;
 
+                // Get combined friction and restitution coefficients of the colliders
+                // or the bodies they are attached to. Fall back to the global defaults.
+                // Combined at every update, recycled or not, so that a pair takes
+                // a changed coefficient while its contact points are recycled.
+                let friction = collider1
+                    .friction
+                    .or(rb_friction1)
+                    .copied()
+                    .unwrap_or(self.default_friction.0)
+                    .combine(
+                        collider2
+                            .friction
+                            .or(rb_friction2)
+                            .copied()
+                            .unwrap_or(self.default_friction.0),
+                    )
+                    .dynamic_coefficient;
+                let restitution = collider1
+                    .restitution
+                    .copied()
+                    .unwrap_or(self.default_restitution.0)
+                    .combine(
+                        collider2
+                            .restitution
+                            .copied()
+                            .unwrap_or(self.default_restitution.0),
+                    )
+                    .coefficient;
+
                 // Contact recycling optimization, based on Box2D/Box3D by Erin Catto.
                 // This is inspired by persistent contact manifolds used in some physics engines,
                 // but allows larger relative motion, and has fewer tuning parameters (distance and angle).
@@ -680,8 +709,11 @@ impl<C: AnyCollider> NarrowPhase<'_, '_, C> {
                     #[cfg(feature = "3d")]
                     let delta_rot2 = Mat3::from_quat(delta_rot2);
                     let com12 = world_com2 - world_com1 + pos12;
+                    let relative_linear_velocity = lin_vel2 - lin_vel1;
 
                     contacts.manifolds.iter_mut().for_each(|manifold| {
+                        manifold.friction = friction;
+                        manifold.restitution = restitution;
                         manifold.points.iter_mut().for_each(|point| {
                             // Keep anchors but update separation. This eliminates jitter.
                             let r1 = delta_rot1 * point.anchor1;
@@ -689,6 +721,19 @@ impl<C: AnyCollider> NarrowPhase<'_, '_, C> {
                             let delta_separation = com12 + (r2 - r1);
                             point.penetration =
                                 point.base_penetration - delta_separation.dot(manifold.normal);
+
+                            // The normal speed restitution reads is this update's, at the
+                            // anchors the solver uses: one kept from the update that
+                            // computed the point would bounce a resting body again.
+                            #[cfg(feature = "2d")]
+                            let relative_velocity = relative_linear_velocity
+                                + ang_vel2 * point.anchor2.perp()
+                                - ang_vel1 * point.anchor1.perp();
+                            #[cfg(feature = "3d")]
+                            let relative_velocity = relative_linear_velocity
+                                + ang_vel2.cross(point.anchor2)
+                                - ang_vel1.cross(point.anchor1);
+                            point.normal_speed = relative_velocity.dot(manifold.normal);
                         });
                     });
 
@@ -722,33 +767,6 @@ impl<C: AnyCollider> NarrowPhase<'_, '_, C> {
                 contacts
                     .flags
                     .set(ContactPairFlags::GENERATE_CONSTRAINTS, !is_disabled);
-
-                // Get combined friction and restitution coefficients of the colliders
-                // or the bodies they are attached to. Fall back to the global defaults.
-                let friction = collider1
-                    .friction
-                    .or(rb_friction1)
-                    .copied()
-                    .unwrap_or(self.default_friction.0)
-                    .combine(
-                        collider2
-                            .friction
-                            .or(rb_friction2)
-                            .copied()
-                            .unwrap_or(self.default_friction.0),
-                    )
-                    .dynamic_coefficient;
-                let restitution = collider1
-                    .restitution
-                    .copied()
-                    .unwrap_or(self.default_restitution.0)
-                    .combine(
-                        collider2
-                            .restitution
-                            .copied()
-                            .unwrap_or(self.default_restitution.0),
-                    )
-                    .coefficient;
 
                 // Use the collider's own collision margin if specified, and fall back to the body's
                 // collision margin.

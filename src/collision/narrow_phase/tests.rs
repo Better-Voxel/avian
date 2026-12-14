@@ -187,3 +187,74 @@ fn restart_contacts_drops_a_colliders_pairs_wakes_its_body_and_pairs_it_again() 
         "the touch starts again at the next step"
     );
 }
+
+#[test]
+fn a_recycled_pair_takes_its_colliders_changed_coefficients() {
+    let mut app = create_app();
+    let (floor, cube) = floor_and_cube(&mut app);
+    step(&mut app, 20);
+
+    app.world_mut()
+        .entity_mut(cube)
+        .insert((Friction::new(0.1), Restitution::new(0.4)));
+    step(&mut app, 1);
+
+    let (_, pair) = app
+        .world()
+        .resource::<ContactGraph>()
+        .get(floor, cube)
+        .expect("the cube rests on the floor");
+    assert!(!pair.manifolds.is_empty());
+    for manifold in &pair.manifolds {
+        // Each combined with the floor's default, 0.5 and 0, as an average.
+        assert!(
+            (manifold.friction - 0.3).abs() < 1e-6,
+            "friction {}",
+            manifold.friction
+        );
+        assert!(
+            (manifold.restitution - 0.2).abs() < 1e-6,
+            "restitution {}",
+            manifold.restitution
+        );
+    }
+}
+
+#[test]
+fn a_recycled_point_bounces_by_the_normal_speed_of_its_own_update() {
+    let mut app = create_app();
+    let (floor, cube) = floor_and_cube(&mut app);
+    app.world_mut()
+        .entity_mut(cube)
+        .insert(Restitution::new(0.5));
+    step(&mut app, 20);
+
+    // The speed of a landing the point was computed at, its body since at rest.
+    let (_, pair) = app
+        .world_mut()
+        .resource_mut::<ContactGraph>()
+        .into_inner()
+        .get_mut(floor, cube)
+        .expect("the cube rests on the floor");
+    for manifold in &mut pair.manifolds {
+        for point in &mut manifold.points {
+            point.normal_speed = -3.0;
+        }
+    }
+    step(&mut app, 1);
+
+    let rising = app.world().get::<LinearVelocity>(cube).unwrap().y;
+    assert!(rising < 0.1, "the resting cube bounced up at {rising}");
+    let (_, pair) = app
+        .world()
+        .resource::<ContactGraph>()
+        .get(floor, cube)
+        .expect("the pair stands");
+    for point in pair.manifolds.iter().flat_map(|manifold| &manifold.points) {
+        assert!(
+            point.normal_speed.abs() < 0.1,
+            "normal speed {}",
+            point.normal_speed
+        );
+    }
+}

@@ -10,7 +10,8 @@ use bevy::prelude::*;
 #[cfg_attr(feature = "serialize", reflect(Serialize, Deserialize))]
 #[reflect(Debug, PartialEq)]
 pub enum CoefficientCombine {
-    /// Coefficients are combined by computing their average `(a + b) / 2.0`.
+    /// Coefficients are combined by computing their average `(a + b) / 2.0`,
+    /// weighted by each one's `combine_weight`: `(a * wa + b * wb) / (wa + wb)`.
     Average = 1,
     /// Coefficients are combined by computing their geometric mean `sqrt(a * b)`.
     GeometricMean = 2,
@@ -31,6 +32,17 @@ impl CoefficientCombine {
             CoefficientCombine::Min => a.min(b),
             CoefficientCombine::Multiply => a * b,
             CoefficientCombine::Max => a.max(b),
+        }
+    }
+
+    /// Combines two coefficients carrying positive weights according to the
+    /// combine rule: [`CoefficientCombine::Average`] takes their weighted mean,
+    /// which at weights of `1.0` is [`mix`](Self::mix)'s average bit for bit;
+    /// every other rule ignores the weights.
+    pub fn mix_weighted(&self, a: f32, weight_a: f32, b: f32, weight_b: f32) -> f32 {
+        match self {
+            CoefficientCombine::Average => (a * weight_a + b * weight_b) / (weight_a + weight_b),
+            _ => self.mix(a, b),
         }
     }
 }
@@ -81,7 +93,8 @@ pub struct DefaultRestitution(pub Restitution);
 /// When two bodies collide, their coefficients are combined using the specified [`CoefficientCombine`] rule.
 /// In the case of clashing rules, the following priority order is used: `Max > Multiply > Min > GeometricMean > Average`.
 ///
-/// By default, friction uses [`CoefficientCombine::Average`], computing the average `(a + b) / 2.0`.
+/// By default, friction uses [`CoefficientCombine::Average`], computing the average `(a + b) / 2.0`,
+/// weighted by each one's [`combine_weight`](Self::combine_weight).
 ///
 /// # Usage
 ///
@@ -148,6 +161,11 @@ pub struct Friction {
     ///
     /// Defaults to [`CoefficientCombine::Average`].
     pub combine_rule: CoefficientCombine,
+    /// The weight of these coefficients against the other collider's when
+    /// the rule is [`CoefficientCombine::Average`], which takes the weighted mean.
+    ///
+    /// Defaults to `1.0`.
+    pub combine_weight: f32,
 }
 
 impl Default for Friction {
@@ -157,6 +175,7 @@ impl Default for Friction {
             dynamic_coefficient: 0.5,
             static_coefficient: 0.5,
             combine_rule: CoefficientCombine::Average,
+            combine_weight: 1.0,
         }
     }
 }
@@ -167,6 +186,7 @@ impl Friction {
         dynamic_coefficient: 0.0,
         static_coefficient: 0.0,
         combine_rule: CoefficientCombine::Average,
+        combine_weight: 1.0,
     };
 
     /// Creates a new [`Friction`] component with the same dynamic and static friction coefficients.
@@ -202,15 +222,28 @@ impl Friction {
         }
     }
 
-    /// Combines the properties of two [`Friction`] components.
+    /// Combines the properties of two [`Friction`] components. The result
+    /// carries the mean of their two weights.
     pub fn combine(&self, other: Self) -> Self {
         // Choose rule with higher priority
         let rule = self.combine_rule.max(other.combine_rule);
+        let (wa, wb) = (self.combine_weight, other.combine_weight);
 
         Self {
-            dynamic_coefficient: rule.mix(self.dynamic_coefficient, other.dynamic_coefficient),
-            static_coefficient: rule.mix(self.static_coefficient, other.static_coefficient),
+            dynamic_coefficient: rule.mix_weighted(
+                self.dynamic_coefficient,
+                wa,
+                other.dynamic_coefficient,
+                wb,
+            ),
+            static_coefficient: rule.mix_weighted(
+                self.static_coefficient,
+                wa,
+                other.static_coefficient,
+                wb,
+            ),
             combine_rule: rule,
+            combine_weight: (wa + wb) * 0.5,
         }
     }
 }
@@ -244,7 +277,8 @@ impl From<f32> for Friction {
 /// When two bodies collide, their coefficients are combined using the specified [`CoefficientCombine`] rule.
 /// In the case of clashing rules, the following priority order is used: `Max > Multiply > Min > GeometricMean > Average`.
 ///
-/// By default, restitution uses [`CoefficientCombine::Average`], computing the average `(a + b) / 2.0`.
+/// By default, restitution uses [`CoefficientCombine::Average`], computing the average `(a + b) / 2.0`,
+/// weighted by each one's [`combine_weight`](Self::combine_weight).
 ///
 /// # Usage
 ///
@@ -319,6 +353,11 @@ pub struct Restitution {
     ///
     /// Defaults to [`CoefficientCombine::Average`].
     pub combine_rule: CoefficientCombine,
+    /// The weight of this coefficient against the other collider's when the
+    /// rule is [`CoefficientCombine::Average`], which takes the weighted mean.
+    ///
+    /// Defaults to `1.0`.
+    pub combine_weight: f32,
 }
 
 impl Default for Restitution {
@@ -327,6 +366,7 @@ impl Default for Restitution {
         Self {
             coefficient: 0.0,
             combine_rule: CoefficientCombine::Average,
+            combine_weight: 1.0,
         }
     }
 }
@@ -338,6 +378,7 @@ impl Restitution {
     pub const ZERO: Self = Self {
         coefficient: 0.0,
         combine_rule: CoefficientCombine::Average,
+        combine_weight: 1.0,
     };
 
     /// A restitution coefficient of `0.0`, which corresponds to a perfectly inelastic collision.
@@ -346,6 +387,7 @@ impl Restitution {
     pub const PERFECTLY_INELASTIC: Self = Self {
         coefficient: 0.0,
         combine_rule: CoefficientCombine::Average,
+        combine_weight: 1.0,
     };
 
     /// A restitution coefficient of `1.0`, which corresponds to a perfectly elastic collision.
@@ -354,6 +396,7 @@ impl Restitution {
     pub const PERFECTLY_ELASTIC: Self = Self {
         coefficient: 1.0,
         combine_rule: CoefficientCombine::Average,
+        combine_weight: 1.0,
     };
 
     /// Creates a new [`Restitution`] component with the given restitution coefficient.
@@ -361,6 +404,7 @@ impl Restitution {
         Self {
             coefficient,
             combine_rule: CoefficientCombine::Average,
+            combine_weight: 1.0,
         }
     }
 
@@ -372,14 +416,17 @@ impl Restitution {
         }
     }
 
-    /// Combines the properties of two [`Restitution`] components.
+    /// Combines the properties of two [`Restitution`] components. The result
+    /// carries the mean of their two weights.
     pub fn combine(&self, other: Self) -> Self {
         // Choose rule with higher priority
         let rule = self.combine_rule.max(other.combine_rule);
+        let (wa, wb) = (self.combine_weight, other.combine_weight);
 
         Self {
-            coefficient: rule.mix(self.coefficient, other.coefficient),
+            coefficient: rule.mix_weighted(self.coefficient, wa, other.coefficient, wb),
             combine_rule: rule,
+            combine_weight: (wa + wb) * 0.5,
         }
     }
 }
@@ -452,5 +499,63 @@ mod tests {
             r1.combine(Restitution::new(0.7).with_combine_rule(CoefficientCombine::Max)),
             Restitution::new(0.7).with_combine_rule(CoefficientCombine::Max)
         );
+    }
+
+    fn weighted_friction(coefficient: f32, combine_weight: f32) -> Friction {
+        Friction {
+            combine_weight,
+            ..Friction::new(coefficient)
+        }
+    }
+
+    #[test]
+    fn an_average_is_weighted_by_each_coefficients_combine_weight() {
+        let friction = |a: Friction, b: Friction| a.combine(b).dynamic_coefficient;
+        // (0.02 * 3 + 0.3 * 1) / 4
+        assert_relative_eq!(
+            friction(weighted_friction(0.02, 3.0), Friction::new(0.3)),
+            0.09,
+            epsilon = 1e-6
+        );
+        // (0.7 * 0.3 + 0.3 * 1) / 1.3
+        assert_relative_eq!(
+            friction(weighted_friction(0.7, 0.3), Friction::new(0.3)),
+            0.392_307_7,
+            epsilon = 1e-6
+        );
+        // (0.8 * 3 + 0.5 * 1) / 4
+        let bounce = Restitution {
+            combine_weight: 3.0,
+            ..Restitution::new(0.8)
+        }
+        .combine(Restitution::new(0.5));
+        assert_relative_eq!(bounce.coefficient, 0.725, epsilon = 1e-6);
+    }
+
+    #[test]
+    fn unit_weights_average_as_the_unweighted_rule_bit_for_bit() {
+        // The subnormal pair is one where halving each coefficient before the sum rounds.
+        for (a, b) in [(0.1, 0.2), (0.3, 0.7), (0.02, 0.48), (1e-45, 1e-45)] {
+            let friction = Friction::new(a).combine(Friction::new(b));
+            assert_eq!(
+                friction.dynamic_coefficient.to_bits(),
+                ((a + b) * 0.5).to_bits()
+            );
+            assert_eq!(friction.combine_weight, 1.0);
+            let restitution = Restitution::new(a).combine(Restitution::new(b));
+            assert_eq!(restitution.coefficient.to_bits(), ((a + b) * 0.5).to_bits());
+        }
+    }
+
+    #[test]
+    fn other_rules_ignore_the_combine_weights() {
+        let heavy = weighted_friction(0.2, 3.0);
+        let rule = |rule: CoefficientCombine| {
+            heavy
+                .combine(Friction::new(0.6).with_combine_rule(rule))
+                .dynamic_coefficient
+        };
+        assert_eq!(rule(CoefficientCombine::Min), 0.2);
+        assert_eq!(rule(CoefficientCombine::Max), 0.6);
     }
 }
