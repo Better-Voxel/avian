@@ -17,7 +17,7 @@ use crate::{
 use bevy::reflect::{ReflectDeserialize, ReflectSerialize};
 use bevy::{reflect::Reflect, utils::default};
 
-use super::solver_body::{SolverBody, SolverBodyIndex, SolverBodyInertia};
+use super::solver_body::{SolverBody, SolverBodyFlags, SolverBodyIndex, SolverBodyInertia};
 
 /// The speed, in units a second, by which a pass of [`ContactConstraint::solve`] must
 /// have pushed a contact point for a further pass to run: above what gravity gives a
@@ -57,6 +57,10 @@ pub struct ContactConstraintPoint {
 
     /// The same point of the second body.
     pub separation_anchor2: Vector,
+
+    /// Whether the point bore an impulse as the last step ended. The closing speed a jointed
+    /// body reads there is no approach, but what its joints' last correction left in it.
+    pub loaded: bool,
 
     /// The pre-solve relative velocity of the bodies along the normal at the contact point.
     pub normal_speed: f32,
@@ -208,6 +212,7 @@ impl ContactConstraint {
                 anchor2,
                 separation_anchor1,
                 separation_anchor2,
+                loaded: point.warm_start_normal_impulse > 0.0,
                 normal_speed: point.normal_speed,
                 initial_separation: -point.penetration
                     - (separation_anchor2 - separation_anchor1).dot(manifold.normal),
@@ -315,8 +320,15 @@ impl ContactConstraint {
 
         // An impact pushes the first points it meets hardest; one pass leaves the body
         // spinning, and the friction below, holding the impact's whole budget, turns
-        // the spin into a sideways push. Passes repeat until the points share it.
-        let passes = if self.points.len() > 1 {
+        // the spin into a sideways push. Passes repeat until the points share it. A
+        // jointed body standing on the contact closes on it at every step with what its
+        // joints' last correction left in it, which is no impact.
+        let standing = is_jointed(body1, body2)
+            && self
+                .points
+                .iter()
+                .any(|point| point.loaded && point.normal_speed < -IMPACT_SPEED * length_unit);
+        let passes = if self.points.len() > 1 && !standing {
             impact_iterations.max(1)
         } else {
             1
@@ -429,11 +441,16 @@ impl ContactConstraint {
         let inv_angular_inertia1 = inertia1.effective_inv_angular_inertia();
         let inv_angular_inertia2 = inertia2.effective_inv_angular_inertia();
         let mut pushed = false;
+        let jointed = is_jointed(body1, body2);
 
         for point in self.points.iter_mut() {
             // Skip restitution for speeds below the threshold.
-            // We also skip contacts that don't apply an impulse to account for speculative contacts.
-            if point.normal_speed > -threshold || point.normal_part.total_impulse == 0.0 {
+            // We also skip contacts that don't apply an impulse to account for speculative contacts,
+            // and those a jointed body already stood on.
+            if point.normal_speed > -threshold
+                || point.normal_part.total_impulse == 0.0
+                || jointed && point.loaded
+            {
                 continue;
             }
 
@@ -484,6 +501,11 @@ impl ContactConstraint {
             [self.tangent1, self.tangent1.cross(self.normal)]
         }
     }
+}
+
+/// Whether either body's velocity carries its joints' corrections.
+fn is_jointed(body1: &SolverBody, body2: &SolverBody) -> bool {
+    (body1.flags | body2.flags).contains(SolverBodyFlags::IS_JOINTED)
 }
 
 /// Computes `DIM - 1` tangent directions.

@@ -166,6 +166,9 @@ bitflags::bitflags! {
         /// Set during the continuous collision stage if the body's motion was stopped
         /// at a time of impact. Transient.
         const HAD_TIME_OF_IMPACT = 1 << 10;
+        /// Set if a joint corrects the body's position, and its velocity from that: the body
+        /// ends a step with the speed its joints' last correction left it.
+        const IS_JOINTED = 1 << 11;
     }
 }
 

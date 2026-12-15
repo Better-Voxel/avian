@@ -7,7 +7,9 @@ use crate::{
         solver::{
             SolverConfig,
             schedule::SubstepSolverSystems,
-            solver_body::{SolverBodies, SolverBody, SolverBodyIndex, SolverBodyInertia},
+            solver_body::{
+                SolverBodies, SolverBody, SolverBodyFlags, SolverBodyIndex, SolverBodyInertia,
+            },
             xpbd::{XpbdConstraint, XpbdConstraintSolverData},
         },
     },
@@ -46,6 +48,7 @@ impl Plugin for XpbdSolverPlugin {
         app.add_systems(
             PhysicsSchedule,
             (
+                mark_jointed_bodies,
                 prepare_xpbd_joint::<FixedJoint>,
                 prepare_xpbd_joint::<RevoluteJoint>,
                 #[cfg(feature = "3d")]
@@ -139,6 +142,18 @@ pub enum XpbdSolverSystems {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
 #[reflect(Component, Debug, Default, PartialEq)]
 pub struct XpbdVelocityProjection;
+
+/// Flags the solver bodies whose velocities the joints' corrections are projected onto.
+fn mark_jointed_bodies(
+    mut solver_bodies: ResMut<SolverBodies>,
+    bodies: Query<&SolverBodyIndex, With<XpbdVelocityProjection>>,
+) {
+    for &index in &bodies {
+        if let Some(body) = solver_bodies.get_mut(index) {
+            body.flags.insert(SolverBodyFlags::IS_JOINTED);
+        }
+    }
+}
 
 /// Iterates through the XPBD joints of a given type and solves them.
 pub fn prepare_xpbd_joint<

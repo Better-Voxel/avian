@@ -192,3 +192,49 @@ fn a_ball_spinning_in_place_reads_no_gap() {
         "spinning in place, the ball moves up or down at {read}"
     );
 }
+
+/// A body a joint holds starts each step closing on the contact it stands on with what the
+/// joint's last correction left in its velocity, which is no landing. A jointed cube standing on
+/// the floor, sent down at 5 units a second, is not thrown up; a free cube standing beside it,
+/// sent down the same, bounces off at half of it.
+#[test]
+fn a_jointed_body_standing_on_its_contact_is_not_thrown_up() {
+    let mut app = create_app(1);
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(20.0, 1.0, 20.0),
+        Restitution::new(0.5),
+        Transform::from_xyz(0.0, -0.5, 0.0),
+    ));
+    let cube = |app: &mut App, x: f32| {
+        app.world_mut()
+            .spawn((
+                RigidBody::Dynamic,
+                Collider::cuboid(1.0, 1.0, 1.0),
+                Restitution::new(0.5),
+                SleepingDisabled,
+                Transform::from_xyz(x, 0.5, 0.0),
+            ))
+            .id()
+    };
+    let (held, other, free) = (
+        cube(&mut app, -0.6),
+        cube(&mut app, 0.6),
+        cube(&mut app, 5.0),
+    );
+    app.world_mut()
+        .spawn(RevoluteJoint::new(held, other).with_anchor(Vector::new(0.0, 0.5, 0.0)));
+    for _ in 0..60 {
+        app.update();
+    }
+    for body in [held, free] {
+        app.world_mut().get_mut::<LinearVelocity>(body).unwrap().0 = Vector::NEG_Y * 5.0;
+    }
+    app.update();
+    let [held, free] =
+        [held, free].map(|body| app.world().get::<LinearVelocity>(body).unwrap().0.y);
+    assert!(
+        held < 0.5 && free > 2.0,
+        "sent down at 5: the jointed cube leaves at {held}, the free one at {free}"
+    );
+}
