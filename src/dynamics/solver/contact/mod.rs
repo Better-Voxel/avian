@@ -2,6 +2,8 @@
 
 mod normal_part;
 mod tangent_part;
+#[cfg(all(test, feature = "3d", feature = "default-collider"))]
+mod tests;
 
 pub use normal_part::ContactNormalPart;
 pub use tangent_part::ContactTangentPart;
@@ -16,6 +18,15 @@ use bevy::reflect::{ReflectDeserialize, ReflectSerialize};
 use bevy::{reflect::Reflect, utils::default};
 
 use super::solver_body::{SolverBody, SolverBodyIndex, SolverBodyInertia};
+
+/// The speed, in units a second, by which a pass of [`ContactConstraint::solve`] must
+/// have pushed a contact point for a further pass to run: above what gravity gives a
+/// resting body in a substep, so resting and sliding contacts take one pass.
+pub const IMPACT_SPEED: f32 = 1.0;
+
+/// The speed, in units a second, under which no point is pushed when the passes of an
+/// impact stop.
+pub const SETTLED_SPEED: f32 = 0.1;
 
 // TODO: One-body constraint version
 /// Data and logic for solving a single contact point for a [`ContactConstraint`].
@@ -260,7 +271,15 @@ impl ContactConstraint {
     /// `apply_friction` is `true`; the solver passes `true` for the relaxation stage,
     /// and for the bias stage when [`SolverConfig::friction_in_bias_stage`] is enabled.
     ///
+    /// The normal impulses take up to `impact_iterations` passes over the points
+    /// ([`SolverConfig::impact_iterations`]): a further pass runs while the first
+    /// pushed a point by more than [`IMPACT_SPEED`] and the last by more than
+    /// [`SETTLED_SPEED`], both scaled by `length_unit`. A manifold of one point
+    /// takes one pass.
+    ///
     /// [`SolverConfig::friction_in_bias_stage`]: crate::dynamics::solver::SolverConfig::friction_in_bias_stage
+    /// [`SolverConfig::impact_iterations`]: crate::dynamics::solver::SolverConfig::impact_iterations
+    #[allow(clippy::too_many_arguments)]
     pub fn solve<const USE_BIAS: bool>(
         &mut self,
         body1: &mut SolverBody,
@@ -269,6 +288,8 @@ impl ContactConstraint {
         inertia2: &SolverBodyInertia,
         delta_secs: f32,
         max_overlap_solve_speed: f32,
+        impact_iterations: usize,
+        length_unit: f32,
         apply_friction: bool,
     ) {
         let inv_mass1 = inertia1.effective_inv_mass();
@@ -278,39 +299,60 @@ impl ContactConstraint {
 
         let delta_translation = body2.delta_position - body1.delta_position;
 
+        // An impact pushes the first points it meets hardest; one pass leaves the body
+        // spinning, and the friction below, holding the impact's whole budget, turns
+        // the spin into a sideways push. Passes repeat until the points share it.
+        let passes = if self.points.len() > 1 {
+            impact_iterations.max(1)
+        } else {
+            1
+        };
+        let mut gate = IMPACT_SPEED * length_unit;
+
         // Normal impulses
+        for _ in 0..passes {
+            let mut pushed = false;
+            for point in self.points.iter_mut() {
+                let r1 = body1.delta_rotation * point.anchor1;
+                let r2 = body2.delta_rotation * point.anchor2;
+
+                // Compute current separation.
+                let delta_separation = delta_translation + (r2 - r1);
+                let separation = delta_separation.dot(self.normal) + point.initial_separation;
+
+                // Fixed anchors
+                let r1 = point.anchor1;
+                let r2 = point.anchor2;
+
+                // Relative velocity at contact
+                let relative_velocity = body2.velocity_at_point(r2) - body1.velocity_at_point(r1);
+
+                // Compute the incremental impulse. The clamping and impulse accumulation is handled by the method.
+                let impulse_magnitude = point.normal_part.solve_impulse::<USE_BIAS>(
+                    separation,
+                    relative_velocity,
+                    self.normal,
+                    max_overlap_solve_speed,
+                    delta_secs,
+                );
+                pushed |= impulse_magnitude.abs() > gate * point.normal_part.effective_mass;
+
+                let impulse = impulse_magnitude * self.normal;
+
+                // Apply the impulse.
+                body1.linear_velocity -= impulse * inv_mass1;
+                body1.angular_velocity -= inv_angular_inertia1 * cross(r1, impulse);
+
+                body2.linear_velocity += impulse * inv_mass2;
+                body2.angular_velocity += inv_angular_inertia2 * cross(r2, impulse);
+            }
+            if !pushed {
+                break;
+            }
+            gate = SETTLED_SPEED * length_unit;
+        }
         for point in self.points.iter_mut() {
-            let r1 = body1.delta_rotation * point.anchor1;
-            let r2 = body2.delta_rotation * point.anchor2;
-
-            // Compute current separation.
-            let delta_separation = delta_translation + (r2 - r1);
-            let separation = delta_separation.dot(self.normal) + point.initial_separation;
-
-            // Fixed anchors
-            let r1 = point.anchor1;
-            let r2 = point.anchor2;
-
-            // Relative velocity at contact
-            let relative_velocity = body2.velocity_at_point(r2) - body1.velocity_at_point(r1);
-
-            // Compute the incremental impulse. The clamping and impulse accumulation is handled by the method.
-            let impulse_magnitude = point.normal_part.solve_impulse::<USE_BIAS>(
-                separation,
-                relative_velocity,
-                self.normal,
-                max_overlap_solve_speed,
-                delta_secs,
-            );
-
-            let impulse = impulse_magnitude * self.normal;
-
-            // Apply the impulse.
-            body1.linear_velocity -= impulse * inv_mass1;
-            body1.angular_velocity -= inv_angular_inertia1 * cross(r1, impulse);
-
-            body2.linear_velocity += impulse * inv_mass2;
-            body2.angular_velocity += inv_angular_inertia2 * cross(r2, impulse);
+            point.normal_part.total_impulse += point.normal_part.impulse;
         }
 
         // Friction impulses. Skipping them in the bias stage is cheaper, but any

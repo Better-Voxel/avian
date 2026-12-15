@@ -602,8 +602,9 @@ pub struct SolverConfig {
     /// - the spin and lateral velocity that the sequential per-point normal impulses
     ///   of a hard impact leave on a body stopped by a
     ///   [speculative contact](crate::dynamics::ccd#speculative-collision) within
-    ///   a single substep — without bias-stage friction, a cuboid landing flat
-    ///   from a fall is kicked sideways and may tumble off a ledge.
+    ///   a single substep — bias-stage friction only halves, on average, the sideways
+    ///   push a cuboid landing flat takes from it; [`impact_iterations`](Self::impact_iterations)
+    ///   removes it at its source.
     ///
     /// Disabling it skips the friction solve in the bias stage, which is cheaper
     /// (Box2D made the same optimization), but only safe when neither of the above
@@ -612,6 +613,19 @@ pub struct SolverConfig {
     ///
     /// Default: `true`
     pub friction_in_bias_stage: bool,
+
+    /// The most passes a contact's normal impulses take in a stage of a substep.
+    ///
+    /// One pass solves the points of a manifold one after another. At an impact the first
+    /// points take most of it, the body leaves the pass spinning, and friction, bounded by
+    /// those large impulses, turns the spin into a sideways push: a box landing flat at speed
+    /// slides off as if knocked. Further passes run while the first pass pushed a point by
+    /// more than [`IMPACT_SPEED`](super::contact::IMPACT_SPEED) and until none pushes a point
+    /// by more than [`SETTLED_SPEED`](super::contact::SETTLED_SPEED), up to this many, so
+    /// resting and sliding contacts still take one. A manifold of one point takes one.
+    ///
+    /// Default: `1`
+    pub impact_iterations: usize,
 }
 
 impl Default for SolverConfig {
@@ -624,6 +638,7 @@ impl Default for SolverConfig {
             restitution_threshold: 1.0,
             restitution_iterations: 1,
             friction_in_bias_stage: true,
+            impact_iterations: 1,
         }
     }
 }
@@ -889,6 +904,8 @@ fn solve_contacts<const USE_BIAS: bool>(
 
     let delta_secs = time.delta_secs();
     let max_overlap_solve_speed = solver_config.max_overlap_solve_speed * length_unit.0;
+    let impact_iterations = solver_config.impact_iterations;
+    let length_unit = length_unit.0;
 
     // Friction is always applied in the relaxation stage, and in the bias stage
     // when configured. See `SolverConfig::friction_in_bias_stage`.
@@ -905,6 +922,8 @@ fn solve_contacts<const USE_BIAS: bool>(
             &access,
             constraint,
             max_overlap_solve_speed,
+            impact_iterations,
+            length_unit,
             delta_secs,
             apply_friction,
         );
@@ -922,6 +941,8 @@ fn solve_contacts<const USE_BIAS: bool>(
                 &access,
                 constraint,
                 max_overlap_solve_speed,
+                impact_iterations,
+                length_unit,
                 delta_secs,
                 apply_friction,
             );
@@ -939,6 +960,8 @@ fn solve_contacts_internal<const USE_BIAS: bool>(
     access: &SolverBodiesAccess,
     constraint: &mut ContactConstraint,
     max_overlap_solve_speed: f32,
+    impact_iterations: usize,
+    length_unit: f32,
     delta_secs: f32,
     apply_friction: bool,
 ) {
@@ -978,6 +1001,8 @@ fn solve_contacts_internal<const USE_BIAS: bool>(
         inertia2,
         delta_secs,
         max_overlap_solve_speed,
+        impact_iterations,
+        length_unit,
         apply_friction,
     );
 }

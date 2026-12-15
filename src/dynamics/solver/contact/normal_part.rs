@@ -109,8 +109,9 @@ impl ContactNormalPart {
         }
     }
 
-    /// Solves the non-penetration constraint, updating the total impulse in `self` and returning
-    /// the incremental impulse to apply to each body.
+    /// Solves the non-penetration constraint, updating the accumulated impulse in `self` and
+    /// returning the incremental impulse to apply to each body. The caller adds the stage's
+    /// accumulated impulse to [`total_impulse`](Self::total_impulse) once the stage is done.
     pub fn solve_impulse<const USE_BIAS: bool>(
         &mut self,
         separation: f32,
@@ -156,7 +157,6 @@ impl ContactNormalPart {
         let new_impulse = (self.impulse + impulse).max(0.0);
         impulse = new_impulse - self.impulse;
         self.impulse = new_impulse;
-        self.total_impulse += new_impulse;
 
         // Return the clamped incremental normal impulse.
         impulse
