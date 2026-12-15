@@ -1787,6 +1787,52 @@ mod tests {
     use approx::assert_relative_eq;
     use core::f32::consts::PI;
 
+    /// A contact carries the radius each surface rolls about there: a ball's; a cylinder's on its
+    /// side, and on the rim of an end with its axle 30° off the floor its radius over cos 30°;
+    /// nothing on the flat of its end, nor for the floor's cuboid.
+    #[test]
+    fn a_contact_carries_the_radius_its_surface_rolls_about() {
+        let floor = Collider::cuboid(20.0, 1.0, 20.0);
+        let radii = |collider: &Collider, height: f32, turn: f32| {
+            let mut manifolds = Vec::new();
+            contact_query::contact_manifolds(
+                collider,
+                RVector::new(0.0, height, 0.0),
+                Quat::from_rotation_z(turn),
+                &floor,
+                RVector::new(0.0, -0.5, 0.0),
+                Quat::IDENTITY,
+                0.1,
+                &mut manifolds,
+            );
+            assert!(
+                !manifolds.is_empty(),
+                "a contact at {height}, turned {turn}"
+            );
+            manifolds
+                .iter()
+                .map(|manifold| manifold.rolling_radii)
+                .collect::<Vec<_>>()
+        };
+        let cylinder = Collider::cylinder(0.5, 1.0);
+        // Each shape sunk 0.01 into the floor: the rim's lowest point stands
+        // 0.5 cos 60° + 0.5 sin 60° under the center.
+        let rim = 0.5 * (PI / 3.0).cos() + 0.5 * (PI / 3.0).sin() - 0.01;
+        let read = [
+            radii(&Collider::sphere(0.5), 0.49, 0.0),
+            radii(&cylinder, 0.49, PI / 2.0),
+            radii(&cylinder, rim, PI / 3.0),
+            radii(&cylinder, 0.49, 0.0),
+        ];
+        let expected = [0.5, 0.5, 0.5 / (PI / 6.0).cos(), 0.0];
+        for (manifolds, expected) in read.iter().zip(expected) {
+            for [radius, floor] in manifolds {
+                assert_relative_eq!(*radius, expected, epsilon = 1e-4);
+                assert_eq!(*floor, 0.0);
+            }
+        }
+    }
+
     #[test]
     fn test_flatten_compound_constructors() {
         let input = vec![

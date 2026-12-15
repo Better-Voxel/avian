@@ -49,6 +49,15 @@ pub struct ContactConstraintPoint {
     /// The world-space contact point relative to the center of mass of the second body.
     pub anchor2: Vector,
 
+    /// The point of the first body, relative to its center of mass, the separation is measured
+    /// from: `anchor1`, or the center a round surface curves about
+    /// ([`ContactManifold::rolling_radii`]). An anchor turned with a rolling body would lift
+    /// off the surface the body rolls on.
+    pub separation_anchor1: Vector,
+
+    /// The same point of the second body.
+    pub separation_anchor2: Vector,
+
     /// The pre-solve relative velocity of the bodies along the normal at the contact point.
     pub normal_speed: f32,
 
@@ -170,6 +179,8 @@ impl ContactConstraint {
             // This improves rolling behavior for shapes like balls and capsules.
             let anchor1 = point.anchor1;
             let anchor2 = point.anchor2;
+            let separation_anchor1 = anchor1 - manifold.rolling_radii[0] * manifold.normal;
+            let separation_anchor2 = anchor2 + manifold.rolling_radii[1] * manifold.normal;
 
             let point = ContactConstraintPoint {
                 // TODO: Apply warm starting scale here instead of in `warm_start`?
@@ -195,8 +206,11 @@ impl ContactConstraint {
                 )),
                 anchor1,
                 anchor2,
+                separation_anchor1,
+                separation_anchor2,
                 normal_speed: point.normal_speed,
-                initial_separation: -point.penetration - (anchor2 - anchor1).dot(manifold.normal),
+                initial_separation: -point.penetration
+                    - (separation_anchor2 - separation_anchor1).dot(manifold.normal),
             };
 
             points.push(point);
@@ -313,8 +327,8 @@ impl ContactConstraint {
         for _ in 0..passes {
             let mut pushed = false;
             for point in self.points.iter_mut() {
-                let r1 = body1.delta_rotation * point.anchor1;
-                let r2 = body2.delta_rotation * point.anchor2;
+                let r1 = body1.delta_rotation * point.separation_anchor1;
+                let r2 = body2.delta_rotation * point.separation_anchor2;
 
                 // Compute current separation.
                 let delta_separation = delta_translation + (r2 - r1);

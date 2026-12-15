@@ -364,6 +364,13 @@ pub struct ContactManifold {
     ///
     /// The same normal is shared by all `points` in a manifold.
     pub normal: Vector,
+    /// The radius each shape's surface curves by at the contact, about the center a body
+    /// rolling on it turns about: a ball's, a capsule's, or a cylinder's on its side or on
+    /// the rim of a leaning end; zero where the surface is flat or the shape is another.
+    ///
+    /// The solver measures the separation from that center, which rolling over the step
+    /// leaves where it is: a point of the surface, turned with the body, would lift off.
+    pub rolling_radii: [f32; 2],
     /// The effective coefficient of dynamic [friction](Friction) used for the contact surface.
     pub friction: f32,
     /// The effective coefficient of [restitution](Restitution) used for the contact surface.
@@ -399,6 +406,7 @@ impl ContactManifold {
             #[cfg(feature = "3d")]
             points: points.into_iter().collect(),
             normal,
+            rolling_radii: [0.0; 2],
             friction: 0.0,
             restitution: 0.0,
             #[cfg(feature = "2d")]

@@ -150,3 +150,45 @@ fn a_landing_reports_its_impulse_once_whatever_its_passes() {
         "the landing's impulse: {one} in one pass, {many} in up to eight"
     );
 }
+
+/// The most `body`'s vertical speed reads at the end of a step, over `steps` steps.
+fn most_vertical_speed(app: &mut App, body: Entity, steps: usize) -> f32 {
+    let mut most = 0.0f32;
+    for _ in 0..steps {
+        app.update();
+        most = most.max(app.world().get::<LinearVelocity>(body).unwrap().0.y.abs());
+    }
+    most
+}
+
+/// A ball spinning in place on a frictionless floor stands on it: the separation is measured
+/// from the center its surface curves about, which the spin leaves where it is. A point of the
+/// surface turned with the ball lifts off the floor; the ball falls into that gap and starts the
+/// next step closing on the floor. (A cylinder spinning so on its side is not read here: parry
+/// finds no contact for it at some turns, and it falls a step for that.)
+#[test]
+fn a_ball_spinning_in_place_reads_no_gap() {
+    let mut app = create_app(1);
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(20.0, 1.0, 20.0),
+        Friction::ZERO,
+        Transform::from_xyz(0.0, -0.5, 0.0),
+    ));
+    let ball = app
+        .world_mut()
+        .spawn((
+            RigidBody::Dynamic,
+            Collider::sphere(0.5),
+            Friction::ZERO,
+            Transform::from_xyz(0.0, 0.5, 0.0),
+            AngularVelocity(Vector::Z * 40.0),
+        ))
+        .id();
+    most_vertical_speed(&mut app, ball, 30);
+    let read = most_vertical_speed(&mut app, ball, 60);
+    assert!(
+        read < 0.01,
+        "spinning in place, the ball moves up or down at {read}"
+    );
+}

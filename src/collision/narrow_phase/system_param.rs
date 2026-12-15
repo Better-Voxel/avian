@@ -714,10 +714,13 @@ impl<C: AnyCollider> NarrowPhase<'_, '_, C> {
                     contacts.manifolds.iter_mut().for_each(|manifold| {
                         manifold.friction = friction;
                         manifold.restitution = restitution;
+                        // From each anchor to the center its surface curves about.
+                        let inward1 = -manifold.rolling_radii[0] * manifold.normal;
+                        let inward2 = manifold.rolling_radii[1] * manifold.normal;
                         manifold.points.iter_mut().for_each(|point| {
                             // Keep anchors but update separation. This eliminates jitter.
-                            let r1 = delta_rot1 * point.anchor1;
-                            let r2 = delta_rot2 * point.anchor2;
+                            let r1 = delta_rot1 * (point.anchor1 + inward1) - inward1;
+                            let r2 = delta_rot2 * (point.anchor2 + inward2) - inward2;
                             let delta_separation = com12 + (r2 - r1);
                             point.penetration =
                                 point.base_penetration - delta_separation.dot(manifold.normal);

@@ -252,10 +252,40 @@ pub fn contact_manifolds(
                 .with_feature_ids(contact.fid1.into(), contact.fid2.into())
         });
 
-        let manifold = ContactManifold::new(points, normal);
+        let rolling_radii = [
+            rolling_radius(collider1.shape_scaled().0.as_ref(), manifold.local_n1),
+            rolling_radius(collider2.shape_scaled().0.as_ref(), manifold.local_n2),
+        ];
 
-        Some(manifold)
+        Some(ContactManifold {
+            rolling_radii,
+            ..ContactManifold::new(points, normal)
+        })
     }));
+}
+
+/// The radius `shape` curves by where its outward normal, in its own frame, is `normal`.
+/// See [`ContactManifold::rolling_radii`].
+#[allow(unused_variables)]
+fn rolling_radius(shape: &dyn parry::shape::Shape, normal: RVector) -> f32 {
+    use parry::shape::TypedShape;
+
+    match shape.as_typed_shape() {
+        TypedShape::Ball(ball) => ball.radius.f32(),
+        TypedShape::Capsule(capsule) => capsule.radius.f32(),
+        // The side, and an end's rim under a leaning cylinder: both turn about the axle,
+        // which the normal meets this far from the contact.
+        #[cfg(feature = "3d")]
+        TypedShape::Cylinder(cylinder) => {
+            let across = (1.0 - normal.y * normal.y).max(0.0).sqrt().f32();
+            if across > core::f32::consts::FRAC_1_SQRT_2 {
+                cylinder.radius.f32() / across
+            } else {
+                0.0
+            }
+        }
+        _ => 0.0,
+    }
 }
 
 /// Information about the closest points between two [`Collider`]s.
