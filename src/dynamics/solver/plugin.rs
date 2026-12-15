@@ -1110,7 +1110,9 @@ fn solve_restitution_internal(
     let iterations = if point_count > 1 { iterations } else { 1 };
 
     for _ in 0..iterations {
-        constraint.apply_restitution(body1, body2, inertia1, inertia2, threshold);
+        if !constraint.apply_restitution(body1, body2, inertia1, inertia2, threshold) {
+            break;
+        }
     }
 }
 

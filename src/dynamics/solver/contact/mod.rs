@@ -399,6 +399,9 @@ impl ContactConstraint {
 
     /// Applies [restitution](`Restitution`) for the given bodies if the relative speed
     /// along the contact normal exceeds the given `threshold`.
+    ///
+    /// Returns whether it pushed any point: a pass that pushed none leaves the bodies as
+    /// they were, so a further pass would push none either.
     pub fn apply_restitution(
         &mut self,
         body1: &mut SolverBody,
@@ -406,11 +409,12 @@ impl ContactConstraint {
         inertia1: &SolverBodyInertia,
         inertia2: &SolverBodyInertia,
         threshold: f32,
-    ) {
+    ) -> bool {
         let inv_mass1 = inertia1.effective_inv_mass();
         let inv_mass2 = inertia2.effective_inv_mass();
         let inv_angular_inertia1 = inertia1.effective_inv_angular_inertia();
         let inv_angular_inertia2 = inertia2.effective_inv_angular_inertia();
+        let mut pushed = false;
 
         for point in self.points.iter_mut() {
             // Skip restitution for speeds below the threshold.
@@ -438,6 +442,7 @@ impl ContactConstraint {
 
             // Add the incremental impulse instead of the full impulse because this is not a substep.
             point.normal_part.total_impulse += impulse;
+            pushed |= impulse != 0.0;
 
             // Apply the impulse.
             let impulse = impulse * self.normal;
@@ -448,6 +453,8 @@ impl ContactConstraint {
             body2.linear_velocity += impulse * inv_mass2;
             body2.angular_velocity += inv_angular_inertia2 * cross(r2, impulse);
         }
+
+        pushed
     }
 
     /// Returns the tangent directions for the contact constraint.
