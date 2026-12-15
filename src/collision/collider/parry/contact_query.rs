@@ -176,13 +176,12 @@ pub fn contact_manifolds(
     // TODO: Reuse manifolds from previous frame to improve performance
     let mut new_manifolds =
         Vec::<parry::query::ContactManifold<(), ()>>::with_capacity(manifolds.len());
-    let result = parry::query::DefaultQueryDispatcher.contact_manifolds(
+    let result = query_manifolds(
         &isometry12,
         collider1.shape_scaled().0.as_ref(),
         collider2.shape_scaled().0.as_ref(),
         prediction_distance.real(),
         &mut new_manifolds,
-        &mut None,
     );
 
     // Clear the old manifolds.
@@ -262,6 +261,120 @@ pub fn contact_manifolds(
             ..ContactManifold::new(points, normal)
         })
     }));
+}
+
+/// How many times the extent it keeps a cuboid must pass along an axis for that axis to be cut
+/// (see [`query_manifolds`]). GJK's tolerance grows with its farthest support point, about a
+/// thousandth of it: on a 40 × 800 cuboid, 300 from its center, a cylinder of radius 1 was
+/// answered up to 0.23 off its true point and given no contact at 10 turns in 3600, and a
+/// cuboid's 40 across, near seven times what is kept, still gave a level normal at the edge of
+/// a flush seam, where the edge leant 0.8°. A cuboid under twice what is kept on every axis is
+/// asked whole, as before.
+#[cfg(feature = "3d")]
+const CUT_RATIO: parry::math::Real = 2.0;
+
+/// How far past the other shape's bounds a cut cuboid goes on, in that shape's largest half
+/// extent, beyond the prediction distance, which covers what a step's motion can sink it.
+/// Leaving the cut cuboid through a cut face takes the shape this far plus its own width, so
+/// a true face it stands under by less is the nearer way out, and no cut face stands within
+/// the prediction distance.
+#[cfg(feature = "3d")]
+const CUT_ROOM: parry::math::Real = 2.0;
+
+/// Parry's contact manifolds between two shapes, in the whole shapes' frames. A cuboid far
+/// larger than the convex shape it meets (no ball, cuboid or triangle, which parry answers
+/// without GJK, nor a capsule) is asked as the part of it within that shape's reach
+/// ([`cut_cuboid`]), and its points are shifted back; its feature ids are the whole cuboid's, a
+/// cut cuboid's faces and corners being numbered as its own. A capsule meets the whole cuboid:
+/// a character's torso as wide as a slot is held in it or let through on parry's answers for
+/// the whole lips, as the engine's controller measures them.
+pub(super) fn query_manifolds(
+    pos12: &parry::math::Pose,
+    shape1: &dyn parry::shape::Shape,
+    shape2: &dyn parry::shape::Shape,
+    prediction: parry::math::Real,
+    manifolds: &mut Vec<parry::query::ContactManifold<(), ()>>,
+) -> Result<(), Unsupported> {
+    use parry::query::DefaultQueryDispatcher;
+
+    #[cfg(feature = "3d")]
+    {
+        use parry::math::Pose;
+
+        let asked = |other: &dyn parry::shape::Shape| {
+            use parry::shape::ShapeType;
+            other.as_polygonal_feature_map().is_some()
+                && !matches!(
+                    other.shape_type(),
+                    ShapeType::Cuboid | ShapeType::Triangle | ShapeType::Capsule
+                )
+        };
+        if let Some(cuboid) = shape1.as_cuboid()
+            && asked(shape2)
+            && let Some((cut, center)) = cut_cuboid(cuboid, shape2, pos12, prediction)
+        {
+            let pos12 = Pose::from_translation(-center) * *pos12;
+            let result = DefaultQueryDispatcher
+                .contact_manifolds(&pos12, &cut, shape2, prediction, manifolds, &mut None);
+            for point in manifolds
+                .iter_mut()
+                .flat_map(|manifold| &mut manifold.points)
+            {
+                point.local_p1 += center;
+            }
+            return result;
+        }
+        if let Some(cuboid) = shape2.as_cuboid()
+            && asked(shape1)
+            && let Some((cut, center)) = cut_cuboid(cuboid, shape1, &pos12.inverse(), prediction)
+        {
+            let pos12 = *pos12 * Pose::from_translation(center);
+            let result = DefaultQueryDispatcher
+                .contact_manifolds(&pos12, shape1, &cut, prediction, manifolds, &mut None);
+            for point in manifolds
+                .iter_mut()
+                .flat_map(|manifold| &mut manifold.points)
+            {
+                point.local_p2 += center;
+            }
+            return result;
+        }
+    }
+
+    DefaultQueryDispatcher
+        .contact_manifolds(pos12, shape1, shape2, prediction, manifolds, &mut None)
+}
+
+/// The part of `cuboid` within reach of `other`, posed `other_in_cuboid` in the cuboid's frame:
+/// the cut cuboid and its center in the whole one's frame. Only an axis along which the cuboid
+/// passes the part kept by [`CUT_RATIO`] is cut; `None` where none is, or where `other` stands
+/// past the cuboid by more than the room on some axis, which leaves nothing to touch.
+#[cfg(feature = "3d")]
+pub(super) fn cut_cuboid(
+    cuboid: &parry::shape::Cuboid,
+    other: &dyn parry::shape::Shape,
+    other_in_cuboid: &parry::math::Pose,
+    prediction: parry::math::Real,
+) -> Option<(parry::shape::Cuboid, parry::math::Vector)> {
+    let bounds = other.compute_aabb(other_in_cuboid);
+    let room = CUT_ROOM * bounds.half_extents().max_element() + prediction;
+    let half = cuboid.half_extents;
+    let (mut kept, mut center) = (half, parry::math::Vector::ZERO);
+    let mut cut = false;
+    for axis in 0..3 {
+        let low = (bounds.mins[axis] - room).max(-half[axis]);
+        let high = (bounds.maxs[axis] + room).min(half[axis]);
+        if high <= low {
+            return None;
+        }
+        let kept_half = (high - low) / 2.0;
+        if half[axis] > CUT_RATIO * kept_half {
+            kept[axis] = kept_half;
+            center[axis] = (high + low) / 2.0;
+            cut = true;
+        }
+    }
+    cut.then(|| (parry::shape::Cuboid::new(kept), center))
 }
 
 /// The radius `shape` curves by where its outward normal, in its own frame, is `normal`.

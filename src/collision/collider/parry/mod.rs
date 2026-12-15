@@ -1833,6 +1833,291 @@ mod tests {
         }
     }
 
+    /// The shapes a large cuboid is cut about: a name, the collider, its turn, the height of
+    /// its center where it rests on a face at height 0, and its largest half extent.
+    fn shapes_on_a_cuboid() -> Vec<(&'static str, Collider, Quat, f32, f32)> {
+        let side = Quat::from_rotation_z(PI / 2.0);
+        let wedge = Collider::convex_hull(&[
+            RVector::new(-1.0, -1.0, -1.0),
+            RVector::new(1.0, -1.0, -1.0),
+            RVector::new(-1.0, -1.0, 1.0),
+            RVector::new(1.0, -1.0, 1.0),
+            RVector::new(-1.0, 1.0, -1.0),
+            RVector::new(1.0, 1.0, -1.0),
+        ])
+        .unwrap();
+        let block = Collider::convex_hull(&[
+            RVector::new(-1.0, -0.5, -1.5),
+            RVector::new(1.0, -0.5, -1.5),
+            RVector::new(-1.0, -0.5, 1.5),
+            RVector::new(1.0, -0.5, 1.5),
+            RVector::new(-1.0, 0.5, -1.5),
+            RVector::new(1.0, 0.5, -1.5),
+            RVector::new(-1.0, 0.5, 1.5),
+            RVector::new(1.0, 0.5, 1.5),
+        ])
+        .unwrap();
+        vec![
+            (
+                "cylinder on its side",
+                Collider::cylinder(1.0, 1.0),
+                Quat::from_rotation_x(0.5) * side,
+                1.0,
+                1.0,
+            ),
+            (
+                "cylinder on its end",
+                Collider::cylinder(1.0, 1.0),
+                Quat::IDENTITY,
+                0.5,
+                1.0,
+            ),
+            ("wedge", wedge, Quat::IDENTITY, 1.0, 1.0),
+            (
+                "hull 2 × 1 × 3 turned 30°",
+                block,
+                Quat::from_rotation_y(PI / 6.0),
+                0.5,
+                1.8,
+            ),
+        ]
+    }
+
+    /// A capsule meets a large cuboid whole: lying on a cuboid 40 × 1 × 800, 300 from its
+    /// center, parry's answer is the one asked of the whole cuboid, bit for bit.
+    #[test]
+    fn a_capsule_meets_a_large_cuboid_whole() {
+        use parry::query::PersistentQueryDispatcher;
+
+        let floor = Collider::cuboid(40.0, 1.0, 800.0);
+        let capsule = Collider::capsule(0.5, 2.0);
+        let pos12 = make_pose(
+            RVector::new(0.0, 0.4994, -300.0),
+            Quat::from_rotation_z(PI / 2.0),
+        )
+        .inv_mul(&make_pose(RVector::new(0.0, -0.5, 0.0), Quat::IDENTITY));
+        let (s1, s2) = (
+            capsule.shape_scaled().0.as_ref(),
+            floor.shape_scaled().0.as_ref(),
+        );
+        let mut asked = Vec::new();
+        contact_query::query_manifolds(&pos12, s1, s2, 0.1, &mut asked).unwrap();
+        let mut whole = Vec::new();
+        parry::query::DefaultQueryDispatcher
+            .contact_manifolds(&pos12, s1, s2, 0.1, &mut whole, &mut None)
+            .unwrap();
+        let read = |manifolds: &[parry::query::ContactManifold<(), ()>]| {
+            manifolds
+                .iter()
+                .flat_map(|manifold| {
+                    manifold.points.iter().map(|point| {
+                        let ids = (point.fid1, point.fid2);
+                        (
+                            manifold.local_n1,
+                            point.local_p1,
+                            point.local_p2,
+                            point.dist,
+                            ids,
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!whole.is_empty(), "the capsule touches the cuboid");
+        assert_eq!(read(&asked), read(&whole));
+    }
+
+    /// A cylinder of radius 1 lying on a cuboid 40 × 1 × 800, 300 from its center along it,
+    /// sunk 0.0006 (its rest) and 0.02, at each tenth of a degree of its turn about its axle,
+    /// with either collider first and two prediction distances: a contact at every turn, its
+    /// points within 0.05 of the line under the axle and its normal within 1° of the face's.
+    #[test]
+    fn a_cylinder_on_a_long_cuboid_keeps_its_contact_under_its_axle() {
+        let floor = Collider::cuboid(40.0, 1.0, 800.0);
+        let floor_at = RVector::new(0.0, -0.5, 0.0);
+        let wheel = Collider::cylinder(1.0, 1.0);
+        let mut wrong = Vec::new();
+        for (sink, prediction) in [(0.0006, 0.02), (0.0006, 0.17), (0.02, 0.02), (0.02, 0.17)] {
+            let center = RVector::new(0.0, 1.0 - sink, -300.0);
+            for tenth in 0..3600 {
+                let turn = Quat::from_rotation_x((tenth as f32 / 10.0).to_radians())
+                    * Quat::from_rotation_z(PI / 2.0);
+                for wheel_first in [true, false] {
+                    let mut manifolds = Vec::new();
+                    let outward = if wheel_first {
+                        contact_query::contact_manifolds(
+                            &wheel,
+                            center,
+                            turn,
+                            &floor,
+                            floor_at,
+                            Quat::IDENTITY,
+                            prediction,
+                            &mut manifolds,
+                        );
+                        -Vector::Y
+                    } else {
+                        contact_query::contact_manifolds(
+                            &floor,
+                            floor_at,
+                            Quat::IDENTITY,
+                            &wheel,
+                            center,
+                            turn,
+                            prediction,
+                            &mut manifolds,
+                        );
+                        Vector::Y
+                    };
+                    let off = manifolds
+                        .iter()
+                        .flat_map(|manifold| &manifold.points)
+                        .map(|point| (point.point.z - center.z).abs())
+                        .fold(0.0, Real::max);
+                    let lean = manifolds
+                        .iter()
+                        .map(|manifold| manifold.normal.angle_between(outward))
+                        .fold(0.0, f32::max);
+                    if manifolds.is_empty() || off > 0.05 || lean > 1f32.to_radians() {
+                        let found = manifolds.len();
+                        wrong.push((sink, prediction, tenth, wheel_first, found, off, lean));
+                    }
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} of 28800 wrong (sink, prediction, turn in tenths, wheel first, manifolds, off, \
+             lean): {:?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(8)]
+        );
+    }
+
+    /// Near the middle of a cuboid 100 × 1 × 100, where parry answers the whole cuboid well,
+    /// the cuboid cut about each shape answers as it, either collider first: the same normal,
+    /// and the same features at the same depths and, within GJK's tolerance, the same points.
+    #[test]
+    fn a_cut_cuboid_answers_as_the_whole_one_near_its_middle() {
+        use parry::query::PersistentQueryDispatcher;
+        use parry::shape::PackedFeatureId;
+
+        let floor = Collider::cuboid(100.0, 1.0, 100.0);
+        let floor_at = RVector::new(0.0, -0.5, 0.0);
+        // A cylinder's end is a polygon turned to where GJK's witness lies, so it is left out.
+        let shapes = shapes_on_a_cuboid()
+            .into_iter()
+            .filter(|(name, ..)| *name != "cylinder on its end");
+        for (name, shape, turn, rest, _) in shapes {
+            for (x, sink, z) in [(0.3, 0.01, -0.7), (-2.1, 0.003, 1.4)] {
+                let at = RVector::new(x, rest - sink, z);
+                for shape_first in [true, false] {
+                    let (one, two) = if shape_first {
+                        ((&shape, at, turn), (&floor, floor_at, Quat::IDENTITY))
+                    } else {
+                        ((&floor, floor_at, Quat::IDENTITY), (&shape, at, turn))
+                    };
+                    let pos12 = make_pose(one.1, one.2).inv_mul(&make_pose(two.1, two.2));
+                    let (s1, s2) = (
+                        one.0.shape_scaled().0.as_ref(),
+                        two.0.shape_scaled().0.as_ref(),
+                    );
+                    let cuboid = floor.shape_scaled().as_cuboid().unwrap();
+                    let cut = if shape_first {
+                        contact_query::cut_cuboid(cuboid, s1, &pos12.inverse(), 0.1)
+                    } else {
+                        contact_query::cut_cuboid(cuboid, s2, &pos12, 0.1)
+                    };
+                    assert!(cut.is_some(), "{name}: the cuboid is cut");
+                    let mut asked = Vec::new();
+                    contact_query::query_manifolds(&pos12, s1, s2, 0.1, &mut asked).unwrap();
+                    let mut whole = Vec::new();
+                    parry::query::DefaultQueryDispatcher
+                        .contact_manifolds(&pos12, s1, s2, 0.1, &mut whole, &mut None)
+                        .unwrap();
+                    let label = format!("{name} at ({x}, {z}), shape first {shape_first}");
+                    assert_eq!(asked.len(), whole.len(), "{label}: manifolds");
+                    for (asked, whole) in asked.iter().zip(&whole) {
+                        assert!(
+                            (asked.local_n1 - whole.local_n1).length() < 1.0e-4,
+                            "{label}: normal {} against {}",
+                            asked.local_n1,
+                            whole.local_n1
+                        );
+                        let known = |manifold: &parry::query::ContactManifold<(), ()>| {
+                            manifold
+                                .points
+                                .iter()
+                                .filter(|point| point.fid1 != PackedFeatureId::UNKNOWN)
+                                .copied()
+                                .collect::<Vec<_>>()
+                        };
+                        let (asked, whole) = (known(asked), known(whole));
+                        assert_eq!(asked.len(), whole.len(), "{label}: points");
+                        for point in &whole {
+                            let twin = asked
+                                .iter()
+                                .find(|other| other.fid1 == point.fid1 && other.fid2 == point.fid2)
+                                .unwrap_or_else(|| panic!("{label}: no point of {point:?}"));
+                            // A cylinder's side line stands where GJK's witness lies, which
+                            // either answer places within its tolerance.
+                            assert!(
+                                (twin.local_p1 - point.local_p1).length() < 5.0e-3
+                                    && (twin.local_p2 - point.local_p2).length() < 5.0e-3
+                                    && (twin.dist - point.dist).abs() < 1.0e-4,
+                                "{label}: {twin:?} against {point:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Each shape over the middle of a cuboid 400 × 100 × 400 and 150 from it, from 0.05 above
+    /// to two and a half times its largest half extent under the top: one contact, the top
+    /// face's normal, and the depth it is sunk. A cut face would be nearer at that depth were
+    /// the cut cuboid not to go on past the shape.
+    #[test]
+    fn a_cut_face_never_makes_a_contact() {
+        let floor = Collider::cuboid(400.0, 100.0, 400.0);
+        let floor_at = RVector::new(0.0, -50.0, 0.0);
+        for (name, shape, turn, rest, reach) in shapes_on_a_cuboid() {
+            for (x, z) in [(0.2, -0.3), (150.0, -120.0)] {
+                for sink in [-0.05, 0.0006, 0.01, 0.1, 0.5, 1.0, 2.0, 2.5 * reach] {
+                    let mut manifolds = Vec::new();
+                    contact_query::contact_manifolds(
+                        &shape,
+                        RVector::new(x, rest - sink, z),
+                        turn,
+                        &floor,
+                        floor_at,
+                        Quat::IDENTITY,
+                        0.1,
+                        &mut manifolds,
+                    );
+                    let label = format!("{name} at ({x}, {z}) sunk {sink}");
+                    assert_eq!(manifolds.len(), 1, "{label}: {manifolds:?}");
+                    let manifold = &manifolds[0];
+                    assert!(
+                        manifold.normal.angle_between(-Vector::Y) < 1.0e-3,
+                        "{label}: normal {}",
+                        manifold.normal
+                    );
+                    let deepest = manifold
+                        .points
+                        .iter()
+                        .map(|point| point.penetration)
+                        .fold(f32::MIN, f32::max);
+                    assert!(
+                        (deepest - sink).abs() < 1.0e-3,
+                        "{label}: the deepest point {deepest}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_flatten_compound_constructors() {
         let input = vec![
